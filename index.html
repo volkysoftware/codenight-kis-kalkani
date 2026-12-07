@@ -613,7 +613,7 @@ function detayCiz(kod) {
   if (!g) { kok.replaceChildren(h("div", {class: "mute"}, "Bir görev seçin.")); return; }
   const meta = h("div", {id: "detay-meta", class: "satir-ara", style: "margin-bottom:10px"});
   const dosyalar = g.dosyalar.length ? h("div", {class: "dosyalar"}, h("span", {class: "mute"}, "Dosyalar:"),
-    g.dosyalar.map((d) => h("button", {class: "kucuk", onclick: () => indir(d.ad, d.icerik, d.ad.endsWith(".json") ? "application/json" : "text/plain")}, "⬇ " + d.ad))) : null;
+    g.dosyalar.map((d) => h("button", {class: "kucuk", onclick: () => indir(d.ad, typeof d.icerik === "string" ? d.icerik : JSON.stringify(d.icerik, null, 2), d.ad.endsWith(".json") ? "application/json" : "text/plain")}, "⬇ " + d.ad))) : null;
   kok.replaceChildren(meta, h("div", {class: "icerik", html: md(g.icerik)}), dosyalar, kuraKutusu(g));
   takim.form = null;
   if (g.tur !== "kagit" && g.form.length) {
