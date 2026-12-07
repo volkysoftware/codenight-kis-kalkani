@@ -446,7 +446,7 @@ async function takimBaslat() {
   if (!u) return takimGirisEkrani();
   let b;
   try { b = await getDoc(doc(db, "takimlar", u.uid)); } catch (e) { b = null; }
-  if (!b || !b.exists()) { await signOut(auth); return takimGirisEkrani(); }
+  if (!b || !b.exists()) return takimGirisEkrani();
   Object.assign(takim, {uid: u.uid, belge: b.data(), yay: {}, tes: {}, pua: {}, duyurular: [], ayar: {}, hazir: false, cizildi: false, bilinen: null});
   await saatEsitle();
   if (!(takim.belge.uyeler || []).length) return uyeEkrani();
@@ -1221,9 +1221,11 @@ function ekranBaslat() {
 /* =====================================================================
    YÖNLENDİRME
    ===================================================================== */
-let ilkYonlendirme = true;
-onAuthStateChanged(auth, () => {
-  if (!ilkYonlendirme) return;
+let ilkYonlendirme = true, ilkUid = null;
+onAuthStateChanged(auth, (u) => {
+  // Başka bir sekmede oturum değişirse (çıkış ya da farklı hesapla giriş) sayfayı yenile
+  if (!ilkYonlendirme) { if ((u ? u.uid : null) !== ilkUid && !location.hash.includes("ekran")) location.reload(); return; }
+  ilkUid = u ? u.uid : null;
   ilkYonlendirme = false;
   const r = location.hash.replace(/^#\/?/, "");
   if (r.startsWith("yonetici")) yoneticiBaslat();
