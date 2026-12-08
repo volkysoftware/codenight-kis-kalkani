@@ -488,7 +488,8 @@ function durumOlustur() {
     takim: {ad: b.ad, uyeler: b.uyeler || []},
     duyurular: takim.duyurular,
     gorevler: Object.values(takim.yay).sort((a, c) => a.sira - c.sira).map((g) => ({
-      kod: g.kod, tur: g.tur, baslik: g.baslik, icerik: g.icerik, form: g.form || [], puan_max: g.puan_max,
+      kod: g.kod, tur: g.tur, baslik: g.baslik, icerik: g.icerik || "", form: g.form || [], puan_max: g.puan_max,
+      basladi: g.basladi !== false, sure_dk: g.sure_dk || null,
       yayin: iso(g.yayin), bitis: iso(g.bitis), kura: (b.kura || {})[g.kod] || null,
       dosyalar: (g.dosyalar || []).map((d, i) => ({id: i, ad: d.ad, icerik: d.icerik})),
       teslim: takim.tes[g.kod] ? {cevap: takim.tes[g.kod].cevap, zaman: iso(takim.tes[g.kod].zaman)} : null,
@@ -500,17 +501,19 @@ function durumOlustur() {
 function takimGuncelle(ilk) {
   if (!takim.hazir) return;
   takim.durum = durumOlustur();
-  const kodlar = takim.durum.gorevler.map((g) => g.kod);
+  const anahtar = (g) => (g.basladi ? g.kod + "#b" : g.kod);
+  const kodlar = takim.durum.gorevler.flatMap((g) => [g.kod, anahtar(g)]);
   if (takim.bilinen === null) takim.bilinen = new Set(depo.al("kk_bilinen_" + takim.uid) || kodlar);
-  const yeniler = takim.durum.gorevler.filter((g) => !takim.bilinen.has(g.kod));
-  yeniler.forEach((g) => takim.bilinen.add(g.kod));
+  const yeniler = takim.durum.gorevler.filter((g) => !takim.bilinen.has(anahtar(g)));
+  yeniler.forEach((g) => { takim.bilinen.add(g.kod); takim.bilinen.add(anahtar(g)); });
   depo.koy("kk_bilinen_" + takim.uid, [...takim.bilinen]);
   if (!takim.cizildi) { takim.cizildi = true; takimAnaEkran(); }
   else {
     listeCiz(); duyuruCiz();
     if (takim.secili && !takim.durum.gorevler.find((g) => g.kod === takim.secili)) detayCiz(null);
     const s = takim.durum.gorevler.find((g) => g.kod === takim.secili);
-    if (s) { detayMetaGuncelle(s); kuraGuncelle(s); }
+    if (s && s.basladi !== takim.detayBasladi) detayCiz(s.kod);
+    else if (s) { detayMetaGuncelle(s); kuraGuncelle(s); }
   }
   if (!ilk && yeniler.length) yeniGorevUyarisi(yeniler[yeniler.length - 1]);
 }
@@ -561,6 +564,7 @@ function takimAnaEkran() {
 }
 
 function gorevDurumu(g) {
+  if (!g.basladi) return {rozet: "uyari", metin: "Birazdan başlıyor"};
   const bitis = g.bitis ? new Date(g.bitis).getTime() : null;
   const kalan = bitis ? bitis - simdi() : null;
   if (g.tur === "kagit") return kalan !== null && kalan > 0 ? {rozet: "uyari", metin: "Kâğıt görev"} : {rozet: "", metin: "Kâğıt görev"};
@@ -611,6 +615,16 @@ function detayCiz(kod) {
   const g = takim.durum.gorevler.find((x) => x.kod === kod);
   listeCiz();
   if (!g) { kok.replaceChildren(h("div", {class: "mute"}, "Bir görev seçin.")); return; }
+  takim.detayBasladi = g.basladi;
+  if (!g.basladi) {
+    kok.replaceChildren(
+      h("div", {class: "satir-ara", style: "margin-bottom:10px"}, h("span", {class: "rozet uyari"}, "Birazdan başlıyor"),
+        h("span", {class: "rozet"}, g.puan_max + " puan"), g.sure_dk ? h("span", {class: "rozet"}, g.sure_dk + " dakika") : null),
+      h("h1", {style: "margin:6px 0 10px"}, g.baslik),
+      h("p", {class: "mute"}, "Organizatör görevi başlattığında içerik, dosyalar ve geri sayım burada açılacak. Ekranınızı açık tutun."),
+      kuraKutusu(g));
+    return;
+  }
   const meta = h("div", {id: "detay-meta", class: "satir-ara", style: "margin-bottom:10px"});
   const dosyalar = g.dosyalar.length ? h("div", {class: "dosyalar"}, h("span", {class: "mute"}, "Dosyalar:"),
     g.dosyalar.map((d) => h("button", {class: "kucuk", onclick: () => indir(d.ad, typeof d.icerik === "string" ? d.icerik : JSON.stringify(d.icerik, null, 2), d.ad.endsWith(".json") ? "application/json" : "text/plain")}, "⬇ " + d.ad))) : null;
@@ -683,7 +697,7 @@ function yeniGorevUyarisi(g) {
   bip();
   const kapat = () => { kutu.remove(); detayCiz(g.kod); };
   const kutu = h("div", {class: "yeni-gorev", onclick: (e) => e.target === kutu && kapat()},
-    h("div", {class: "panel"}, h("div", {class: "mute"}, g.tur === "modul" ? "YENİ MODÜL" : g.tur === "kagit" ? "KÂĞIT GÖREV" : "SÜRPRİZ GÖREV"),
+    h("div", {class: "panel"}, h("div", {class: "mute"}, !g.basladi ? "DUYURU · BİRAZDAN BAŞLIYOR" : g.tur === "modul" ? "MODÜL BAŞLADI" : g.tur === "kagit" ? "KÂĞIT GÖREV BAŞLADI" : "SÜRPRİZ GÖREV BAŞLADI"),
       h("h2", {}, g.baslik),
       g.bitis && g.tur !== "modul" ? h("div", {style: "font-size:20px"}, "Süre: ", h("span", {class: "geri", "data-bitis": g.bitis})) : null,
       h("button", {class: "ana", style: "margin-top:18px", onclick: kapat}, "Görevi aç")));
@@ -729,7 +743,7 @@ function yoneticiVeriKur() {
   const H = yon.ham;
   const gorevler = Object.values(H.gorevler).sort((a, b) => a.sira - b.sira).map((g) => ({
     ...g, form: g.form || [], yayin_zamani: H.yay[g.kod] ? iso(H.yay[g.kod].yayin) : null,
-    bitis_zamani: H.yay[g.kod] ? iso(H.yay[g.kod].bitis) : null}));
+    bitis_zamani: H.yay[g.kod] ? iso(H.yay[g.kod].bitis) : null, basladi: H.yay[g.kod] ? H.yay[g.kod].basladi !== false : false}));
   const takimlar = Object.values(H.takimlar).map((t) => ({...t, pin: (H.pinler[t.id] || {}).pin || "?"}))
     .sort((a, b) => a.ad.localeCompare(b.ad, "tr"));
   const teslimler = Object.values(H.teslimler).map((s) => ({takim_id: s.takim, gorev_kod: s.kod, cevap: s.cevap, zaman: iso(s.zaman)}));
@@ -784,11 +798,18 @@ async function islem(f, basari) {
 
 /* ---- Görev yayını ---- */
 function finalZamani() { const f = yon.veri.ayar.final_teslim; return f && f.toDate ? f : null; }
-async function gorevYayinla(g) {
+async function gorevDuyur(g) {
+  const tam = yon.ham.gorevler[g.kod];
+  await setDoc(doc(db, "yayinlanan", g.kod), {
+    kod: tam.kod, sira: tam.sira, tur: tam.tur, baslik: "Gizli Görev", puan_max: tam.puan_max, sure_dk: tam.sure_dk || null,
+    basladi: false, yayin: serverTimestamp(), bitis: null});
+}
+async function gorevBaslat(g) {
   const tam = yon.ham.gorevler[g.kod];
   await setDoc(doc(db, "yayinlanan", g.kod), {
     kod: tam.kod, sira: tam.sira, tur: tam.tur, baslik: tam.baslik, icerik: tam.icerik, form: tam.form || [],
-    puan_max: tam.puan_max, dosyalar: tam.dosyalar || [], yayin: serverTimestamp(),
+    puan_max: tam.puan_max, sure_dk: tam.sure_dk || null, dosyalar: tam.dosyalar || [], basladi: true,
+    yayin: g.yayin_zamani ? Timestamp.fromDate(new Date(g.yayin_zamani)) : serverTimestamp(), baslama: serverTimestamp(),
     bitis: tam.sure_dk ? Timestamp.fromMillis(simdi() + tam.sure_dk * 60000) : finalZamani()});
 }
 async function sureEkle(g, dk) {
@@ -806,7 +827,7 @@ function akisCiz(kok) {
   const sonrakiPlan = v.gorevler.find((g) => !g.yayin_zamani);
   kok.append(h("div", {class: "panel"},
     h("div", {class: "satir-ara", style: "margin-bottom:10px"}, h("b", {}, "Gece akışı"),
-      h("span", {class: "mute kucuk-yazi"}, "Yayınla dediğiniz an görev tüm takımların ekranına düşer ve süresi başlar.")),
+      h("span", {class: "mute kucuk-yazi"}, "Duyur: görevin adı takım ekranlarına \"birazdan başlıyor\" diye düşer, içerik gizli kalır. Başlat: içerik açılır ve süre başlar.")),
     h("table", {class: "tablo"},
       h("tr", {}, ["Plan", "Görev", "Tür", "Süre", "Durum", "Teslim", ""].map((x) => h("th", {}, x))),
       v.gorevler.map((g) => {
@@ -814,6 +835,7 @@ function akisCiz(kok) {
         const bitis = g.bitis_zamani ? new Date(g.bitis_zamani).getTime() : null;
         let durum;
         if (!g.yayin_zamani) durum = h("span", {class: "rozet"}, "Bekliyor");
+        else if (!g.basladi) durum = h("span", {class: "rozet uyari"}, "Duyuruldu, başlamadı");
         else if (bitis && bitis <= t) durum = h("span", {class: "rozet kotu"}, "Kapandı " + kisaSaat(g.bitis_zamani));
         else durum = h("span", {}, h("span", {class: "rozet ok"}, "Açık"), bitis ? h("span", {class: "geri", "data-bitis": g.bitis_zamani}) : h("span", {class: "mute kucuk-yazi"}, "final teslime kadar"));
         const pz = v.anahtar[g.kod] || {};
@@ -823,10 +845,11 @@ function akisCiz(kok) {
           h("td", {}, g.sure_dk ? g.sure_dk + " dk" : "—"), h("td", {}, durum),
           h("td", {}, g.tur === "kagit" ? "kâğıt" : `${teslimSay}/${v.takimlar.length}`),
           h("td", {class: "satir-ara"},
-            !g.yayin_zamani ? h("button", {class: "kucuk ana", onclick: () => confirm(`${g.baslik} şimdi yayınlansın mı?` + (g.sure_dk ? ` Süre ${g.sure_dk} dk başlayacak.` : "")) &&
-              islem(() => gorevYayinla(g), g.baslik + " yayınlandı")}, "Yayınla") : null,
-            g.yayin_zamani ? h("button", {class: "kucuk", onclick: () => islem(() => sureEkle(g, 5), "+5 dk eklendi")}, "+5 dk") : null,
-            g.yayin_zamani && (!bitis || bitis > t) ? h("button", {class: "kucuk", onclick: () => confirm("Görev şimdi kapatılsın mı?") &&
+            !g.yayin_zamani ? h("button", {class: "kucuk", onclick: () => islem(() => gorevDuyur(g), g.baslik + " duyuruldu")}, "Duyur") : null,
+            !g.basladi ? h("button", {class: "kucuk ana", onclick: () => confirm(`${g.baslik} şimdi başlatılsın mı?` + (g.sure_dk ? ` Süre ${g.sure_dk} dk başlayacak.` : "")) &&
+              islem(() => gorevBaslat(g), g.baslik + " başladı")}, "▶ Başlat") : null,
+            g.basladi ? h("button", {class: "kucuk", onclick: () => islem(() => sureEkle(g, 5), "+5 dk eklendi")}, "+5 dk") : null,
+            g.basladi && (!bitis || bitis > t) ? h("button", {class: "kucuk", onclick: () => confirm("Görev şimdi kapatılsın mı?") &&
               islem(() => updateDoc(doc(db, "yayinlanan", g.kod), {bitis: Timestamp.fromMillis(simdi())}), "Kapatıldı")}, "Kapat") : null,
             g.yayin_zamani ? h("button", {class: "kucuk tehlike", onclick: () => confirm("Yayın geri alınsın mı? Görev takım ekranlarından kalkar (teslimler silinmez).") &&
               islem(() => deleteDoc(doc(db, "yayinlanan", g.kod)), "Geri alındı")}, "Geri al") : null,
@@ -1137,7 +1160,7 @@ function ayarlarCiz(kok) {
         h("button", {class: "ana", onclick: () => finalInp.value && islem(async () => {
           const ts = Timestamp.fromDate(new Date(finalInp.value));
           await setDoc(doc(db, "genel", "ayarlar"), {final_teslim: ts}, {merge: true});
-          for (const g of v.gorevler) if (g.tur === "modul" && g.yayin_zamani) await updateDoc(doc(db, "yayinlanan", g.kod), {bitis: ts});
+          for (const g of v.gorevler) if (g.tur === "modul" && g.basladi) await updateDoc(doc(db, "yayinlanan", g.kod), {bitis: ts});
         }, "Final teslim ayarlandı")}, "Kaydet"))),
     h("div", {class: "panel"}, h("b", {}, "Görünürlük"),
       ayarKutusu("takim_puanlari_gorunur", "Takımlar kendi puanlarını görsün"),
@@ -1193,7 +1216,7 @@ function ekranBaslat() {
     const t = simdi();
     const yay = Object.values(E.yay).sort((a, b) => a.sira - b.sira);
     const aktif = yay.filter((g) => g.tur !== "modul" && g.bitis && g.bitis.toMillis() > t);
-    const moduller = yay.filter((g) => g.tur === "modul");
+    const moduller = yay.filter((g) => g.tur === "modul" && g.basladi !== false);
     const sayi = (kod) => Object.values(E.izler).filter((x) => x.kod === kod).length;
     kok.replaceChildren(
       h("div", {class: "satir-ara"}, h("div", {style: "font-size:30px;font-weight:800"}, "Kış ", h("span", {style: "color:var(--ice)"}, "Kalkanı"), h("span", {class: "mute", style: "font-weight:400"}, " · CodeNight 2026")),
@@ -1202,6 +1225,7 @@ function ekranBaslat() {
         h("div", {class: "aktif-sure geri", "data-bitis": iso(g.bitis)}),
         g.tur !== "kagit" ? h("div", {class: "mute", style: "font-size:22px"}, `${sayi(g.kod)} takım teslim etti`) : null))
         : h("div", {class: "aktif-gorev mute"}, "Şu an açık sürpriz görev yok. Ana projeye devam."),
+      yay.filter((g) => g.basladi === false).map((g) => h("div", {class: "duyuru", style: "font-size:26px;margin-top:20px"}, "Birazdan başlıyor: ", h("b", {}, g.baslik))),
       h("div", {class: "mute", style: "font-size:20px;margin-top:26px"}, "Açık modüller: " + (moduller.map((m) => m.baslik.split(" — ")[0]).join(", ") || "—")),
       E.duyuru && t - E.duyuru.zaman.toMillis() < 45 * 60 * 1000 ? h("div", {class: "duyuru", style: "font-size:24px;margin-top:26px"}, E.duyuru.metin) : null,
       E.ayar.skor_tablosu_acik && E.skor ? h("div", {class: "panel", style: "margin-top:30px"}, h("table", {class: "tablo"},
