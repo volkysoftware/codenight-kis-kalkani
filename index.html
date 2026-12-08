@@ -106,7 +106,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, GoogleAuthProvider, signInWithPopup,
   createUserWithEmailAndPassword, deleteUser } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, addDoc, collection, onSnapshot, query, where,
-  orderBy, limit, serverTimestamp, Timestamp, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+  orderBy, limit, serverTimestamp, Timestamp, writeBatch, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* =====================================================================
    AYARLAR — Firebase projesinin web uygulaması yapılandırması
@@ -130,6 +130,14 @@ const app = document.getElementById("app");
 const iso = (t) => (t && t.toDate ? t.toDate().toISOString() : t || null);
 const veri = (d) => ({id: d.id, ...d.data({serverTimestamps: "estimate"})});
 const temiz = (x) => JSON.parse(JSON.stringify(x ?? null));
+/* Duraklatılmış görevlerin donmuş kalan süreleri: bitiş ISO -> kalan ms */
+let DONUK = {};
+function donukKur(belgeler) { DONUK = {}; belgeler.forEach((y) => { if (y && y.kalan_ms != null && y.bitis) DONUK[iso(y.bitis)] = y.kalan_ms; }); }
+/* Otomatik akış: plan saatleri 19:30'a göre dakika farkı */
+const DUYURU_ONCE_DK = 5, KURA_ONCE_DK = 20;
+function planDk(g) { const [s, d] = g.plan_saat.split(":").map(Number); return (s < 12 ? s + 24 : s) * 60 + d - (19 * 60 + 30); }
+function otoBilgi(ayar) { const o = ayar && ayar.otomatik; return o && o.baslangic && o.baslangic.toMillis ? o : null; }
+function planZamani(o, g) { return o.baslangic.toMillis() + planDk(g) * 60000 / (o.hiz || 1) + (o.kayma_ms || 0); }
 async function saatEsitle() {
   if (!auth.currentUser) return;
   try {
@@ -458,6 +466,7 @@ async function takimBaslat() {
   dinle(collection(db, "yayinlanan"), (s) => {
     s.docs.forEach((d) => (takim.yay[d.id] = veri(d)));
     s.docChanges().forEach((c) => c.type === "removed" && delete takim.yay[c.doc.id]);
+    donukKur(Object.values(takim.yay));
     tamam("yay"); takimGuncelle();
   }, hata);
   dinle(query(collection(db, "teslimler"), where("takim", "==", u.uid)), (s) => {
@@ -594,6 +603,8 @@ function duyuruCiz() {
   if (!kok) return;
   const d = (takim.durum.duyurular || [])[0];
   kok.replaceChildren();
+  const o = otoBilgi(takim.ayar);
+  if (o && o.durak) kok.append(h("div", {class: "duyuru"}, h("b", {}, "⏸ Akış duraklatıldı. "), "Geri sayımlar durdu; devam edildiğinde kaldığı yerden sürer. Teslim yapabilirsiniz."));
   if (d && simdi() - new Date(d.zaman).getTime() < 45 * 60 * 1000)
     kok.append(h("div", {class: "duyuru"}, h("b", {}, "Duyuru · " + kisaSaat(d.zaman) + "  "), d.metin));
 }
@@ -668,7 +679,7 @@ function detayMetaGuncelle(g) {
   const d = gorevDurumu(g);
   meta.replaceChildren(h("span", {class: "rozet " + d.rozet}, d.metin),
     h("span", {class: "rozet"}, g.puan_max + " puan"),
-    g.bitis ? h("span", {class: "mute"}, "Bitiş: " + kisaSaat(g.bitis) + " · kalan ", h("span", {class: "geri", "data-bitis": g.bitis})) : null,
+    g.bitis ? h("span", {class: "mute"}, (DONUK[g.bitis] != null ? "Duraklatıldı" : "Bitiş: " + kisaSaat(g.bitis)) + " · kalan ", h("span", {class: "geri", "data-bitis": g.bitis})) : null,
     g.teslim ? h("span", {class: "mute"}, "Son teslim: " + saatYaz(g.teslim.zaman)) : null);
   const btn = document.getElementById("teslim-btn");
   if (btn) {
@@ -682,7 +693,8 @@ function sayaclariGuncelle() {
   const s = document.getElementById("saat");
   if (s) s.textContent = new Date(simdi()).toLocaleTimeString("tr-TR");
   document.querySelectorAll("[data-bitis]").forEach((el) => {
-    const kalan = new Date(el.dataset.bitis).getTime() - simdi();
+    const dk = DONUK[el.dataset.bitis];
+    const kalan = dk != null ? dk : new Date(el.dataset.bitis).getTime() - simdi();
     el.textContent = sureYaz(kalan);
     el.classList.toggle("az", kalan < 5 * 60 * 1000);
   });
@@ -737,10 +749,13 @@ async function yoneticiBaslat() {
   dinle(query(collection(db, "duyurular"), orderBy("zaman", "desc"), limit(20)), (s) => { H.duyurular = s.docs.map(veri); yoneticiVeriKur(); }, hata);
   dinle(doc(db, "genel", "ayarlar"), (s) => { H.ayar = s.exists() ? s.data() : {}; yoneticiVeriKur(); }, hata);
   clearInterval(yon.sayac); yon.sayac = setInterval(sayaclariGuncelle, 1000);
+  clearInterval(yon.oto); yon.oto = setInterval(otomatikAdim, 3000);
+  ekranUyanik();
 }
 
 function yoneticiVeriKur() {
   const H = yon.ham;
+  donukKur(Object.values(H.yay));
   const gorevler = Object.values(H.gorevler).sort((a, b) => a.sira - b.sira).map((g) => ({
     ...g, form: g.form || [], yayin_zamani: H.yay[g.kod] ? iso(H.yay[g.kod].yayin) : null,
     bitis_zamani: H.yay[g.kod] ? iso(H.yay[g.kod].bitis) : null, basladi: H.yay[g.kod] ? H.yay[g.kod].basladi !== false : false}));
@@ -799,18 +814,128 @@ async function islem(f, basari) {
 /* ---- Görev yayını ---- */
 function finalZamani() { const f = yon.veri.ayar.final_teslim; return f && f.toDate ? f : null; }
 async function gorevDuyur(g) {
-  const tam = yon.ham.gorevler[g.kod];
-  await setDoc(doc(db, "yayinlanan", g.kod), {
-    kod: tam.kod, sira: tam.sira, tur: tam.tur, baslik: "Gizli Görev", puan_max: tam.puan_max, sure_dk: tam.sure_dk || null,
-    basladi: false, yayin: serverTimestamp(), bitis: null});
+  const tam = yon.ham.gorevler[g.kod], ref = doc(db, "yayinlanan", g.kod);
+  return runTransaction(db, async (tx) => {
+    if ((await tx.get(ref)).exists()) return false;
+    tx.set(ref, {kod: tam.kod, sira: tam.sira, tur: tam.tur, baslik: "Gizli Görev", puan_max: tam.puan_max, sure_dk: tam.sure_dk || null,
+      basladi: false, yayin: serverTimestamp(), bitis: null});
+    return true;
+  });
 }
 async function gorevBaslat(g) {
-  const tam = yon.ham.gorevler[g.kod];
-  await setDoc(doc(db, "yayinlanan", g.kod), {
-    kod: tam.kod, sira: tam.sira, tur: tam.tur, baslik: tam.baslik, icerik: tam.icerik, form: tam.form || [],
-    puan_max: tam.puan_max, sure_dk: tam.sure_dk || null, dosyalar: tam.dosyalar || [], basladi: true,
-    yayin: g.yayin_zamani ? Timestamp.fromDate(new Date(g.yayin_zamani)) : serverTimestamp(), baslama: serverTimestamp(),
-    bitis: tam.sure_dk ? Timestamp.fromMillis(simdi() + tam.sure_dk * 60000) : finalZamani()});
+  const tam = yon.ham.gorevler[g.kod], ref = doc(db, "yayinlanan", g.kod);
+  const o = otoBilgi(yon.ham.ayar), hiz = (o && o.hiz) || 1, f = finalZamani();
+  return runTransaction(db, async (tx) => {
+    const m = await tx.get(ref);
+    if (m.exists() && m.data().basladi !== false) return false;
+    let bitis = tam.sure_dk ? simdi() + tam.sure_dk * 60000 / hiz : f ? f.toMillis() : null;
+    if (bitis && f) bitis = Math.min(bitis, f.toMillis());
+    tx.set(ref, {kod: tam.kod, sira: tam.sira, tur: tam.tur, baslik: tam.baslik, icerik: tam.icerik, form: tam.form || [],
+      puan_max: tam.puan_max, sure_dk: tam.sure_dk || null, dosyalar: tam.dosyalar || [], basladi: true, kalan_ms: null,
+      yayin: m.exists() && m.data().yayin ? m.data().yayin : serverTimestamp(), baslama: serverTimestamp(),
+      bitis: bitis ? Timestamp.fromMillis(bitis) : null});
+    return true;
+  });
+}
+
+/* ---- Otomatik akış motoru (yönetici sekmesi açıkken çalışır) ---- */
+let otoMesgul = false;
+async function otomatikAdim() {
+  const H = yon.ham, o = otoBilgi(H && H.ayar);
+  if (!o || o.durum !== "calisiyor" || o.durak || otoMesgul || !yon.veri) return;
+  otoMesgul = true;
+  try {
+    const t = simdi(), hiz = o.hiz || 1;
+    const sirali = [...yon.veri.gorevler].sort((a, b) => planDk(a) - planDk(b));
+    for (const g of sirali) {
+      const p = planZamani(o, g), y = H.yay[g.kod];
+      const banka = (yon.veri.anahtar[g.kod] || {}).soru_bankasi;
+      if (g.tur === "kagit" && banka && !(y && y.basladi !== false) && t >= p - KURA_ONCE_DK * 60000 / hiz
+          && !(o.kura || {})[g.kod] && !yon.veri.takimlar.some((x) => x.kura && x.kura[g.kod])) {
+        await updateDoc(doc(db, "genel", "ayarlar"), {["otomatik.kura." + g.kod]: true});
+        await kuraUygula(g);
+        toast(g.kod + " kurası otomatik çekildi. Kâğıtları şimdi yazdırın (Akış > Yazdır).");
+      }
+      if (y && y.basladi !== false) continue;
+      if (t >= p) { if (await gorevBaslat(g)) toast(g.baslik + " otomatik başladı"); }
+      else if (!y && planDk(g) > 0 && t >= p - DUYURU_ONCE_DK * 60000 / hiz) { if (await gorevDuyur(g)) toast(g.kod + " duyuruldu (Gizli Görev)"); }
+    }
+  } catch (e) { console.warn("otomatik", e); toast("Otomatik akış: " + hataMetni(e), true); }
+  finally { otoMesgul = false; }
+}
+async function geceyiBaslat(baslangicMs, hiz) {
+  await updateDoc(doc(db, "genel", "ayarlar"), {
+    final_teslim: Timestamp.fromMillis(baslangicMs + 12 * 3600000 / hiz),
+    otomatik: {baslangic: Timestamp.fromMillis(baslangicMs), hiz, kayma_ms: 0, durak: null, durum: "calisiyor", kura: {}}});
+  setTimeout(otomatikAdim, 1500);
+}
+async function akisDuraklat() {
+  const t = simdi(), b = writeBatch(db);
+  for (const y of Object.values(yon.ham.yay)) {
+    if (y.basladi === false || y.tur === "modul" || !y.bitis || y.kalan_ms != null) continue;
+    const kalan = y.bitis.toMillis() - t;
+    if (kalan > 0) b.update(doc(db, "yayinlanan", y.id), {kalan_ms: kalan, bitis: Timestamp.fromMillis(t + 24 * 3600000)});
+  }
+  b.update(doc(db, "genel", "ayarlar"), {"otomatik.durak": Timestamp.fromMillis(t)});
+  await b.commit();
+}
+async function akisDevam() {
+  const o = otoBilgi(yon.ham.ayar), t = simdi(), b = writeBatch(db);
+  const sure = o && o.durak ? t - o.durak.toMillis() : 0;
+  for (const y of Object.values(yon.ham.yay))
+    if (y.kalan_ms != null) b.update(doc(db, "yayinlanan", y.id), {bitis: Timestamp.fromMillis(t + y.kalan_ms), kalan_ms: null});
+  b.update(doc(db, "genel", "ayarlar"), {"otomatik.durak": null, "otomatik.kayma_ms": ((o && o.kayma_ms) || 0) + sure});
+  await b.commit();
+}
+async function ekranUyanik() {
+  try { if (navigator.wakeLock && document.visibilityState === "visible") yon.kilit = await navigator.wakeLock.request("screen"); } catch (e) {}
+  if (!yon.kilitDinle) { yon.kilitDinle = true; document.addEventListener("visibilitychange", ekranUyanik); }
+}
+function otomatikPanel(v) {
+  const o = otoBilgi(v.ayar), t = simdi();
+  if (!o) {
+    const bugun = new Date(t); bugun.setHours(19, 30, 0, 0);
+    const yerel = (ms) => { const d = new Date(ms); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+    const bas = h("input", {type: "datetime-local", style: "max-width:230px", value: yerel(bugun.getTime())});
+    const hiz = h("select", {style: "max-width:230px"}, h("option", {value: "1"}, "Gerçek gece (12 saat)"),
+      h("option", {value: "12"}, "Prova · 12 kat hızlı (1 saat)"), h("option", {value: "48"}, "Prova · 48 kat hızlı (15 dk)"));
+    const baslat = () => {
+      const ms = new Date(bas.value).getTime(), k = +hiz.value;
+      if (!ms) return toast("Başlangıç saatini seçin", true);
+      const gecmis = v.gorevler.filter((g) => ms + planDk(g) * 60000 / k <= t).length;
+      if (!confirm("Otomatik akış başlasın mı?\n\nGörevler plan saatlerinde kendiliğinden duyurulur (" + DUYURU_ONCE_DK + " dk önce, \"Gizli Görev\" adıyla) ve başlar. " +
+        "Final teslim: " + new Date(ms + 12 * 3600000 / k).toLocaleString("tr-TR") + (gecmis ? "\n\nDİKKAT: " + gecmis + " görevin saati geçmiş, hemen başlayacak." : ""))) return;
+      islem(() => geceyiBaslat(ms, k), "Otomatik akış başladı");
+    };
+    return h("div", {class: "panel", style: "margin-bottom:14px;border-color:var(--ice)"},
+      h("b", {}, "Otomatik akış"),
+      h("p", {class: "mute kucuk-yazi"}, "Geceyi başlattığınızda görevler plan saatlerine göre kendiliğinden duyurulur ve başlar; kâğıt görevlerin kurası " + KURA_ONCE_DK + " dk önce otomatik çekilir. Siz yalnızca duraklatırsınız. Başlangıç 19:30 seçilirse plan saatleri aynen uygulanır."),
+      h("div", {class: "satir-ara"}, bas, hiz, h("button", {class: "ana", onclick: baslat}, "▶ Geceyi başlat")));
+  }
+  const sirali = [...v.gorevler].sort((a, b) => planDk(a) - planDk(b));
+  const siradaki = sirali.find((g) => !g.basladi);
+  const final = finalZamani();
+  let durum;
+  if (o.durum !== "calisiyor") durum = h("span", {class: "rozet kotu"}, "Otomatik kapalı (elle yönetim)");
+  else if (o.durak) durum = h("span", {class: "rozet uyari"}, "⏸ Duraklatıldı · " + kisaSaat(iso(o.durak)) + "'den beri");
+  else if (!siradaki) durum = h("span", {class: "rozet ok"}, final && final.toMillis() < t ? "Gece tamamlandı" : "Tüm görevler başladı");
+  else durum = h("span", {class: "rozet ok"}, "Çalışıyor");
+  return h("div", {class: "panel", style: "margin-bottom:14px;border-color:var(--ice)"},
+    h("div", {class: "satir-ara"}, h("b", {}, "Otomatik akış"), durum,
+      (o.hiz || 1) > 1 ? h("span", {class: "rozet uyari"}, "PROVA · " + o.hiz + " kat hızlı") : null,
+      h("div", {class: "bosluk"}),
+      o.durum === "calisiyor" ? (o.durak
+        ? h("button", {class: "ana", onclick: () => islem(akisDevam, "Akış devam ediyor")}, "▶ Devam et")
+        : h("button", {class: "ana", onclick: () => confirm("Akış duraklatılsın mı? Açık sürpriz görevlerin geri sayımı durur, sıradaki görevler de duraklama süresi kadar kayar.") && islem(akisDuraklat, "Akış duraklatıldı")}, "⏸ Duraklat")) : null,
+      o.durum === "calisiyor" && !o.durak
+        ? h("button", {class: "kucuk", onclick: () => confirm("Otomatik akış kapatılsın mı? Bundan sonra görevleri elle başlatmanız gerekir.") && islem(() => updateDoc(doc(db, "genel", "ayarlar"), {"otomatik.durum": "kapali"}), "Otomatik kapatıldı")}, "Otomatiği kapat")
+        : o.durum !== "calisiyor" ? h("button", {class: "kucuk", onclick: () => islem(() => updateDoc(doc(db, "genel", "ayarlar"), {"otomatik.durum": "calisiyor"}), "Otomatik açıldı")}, "Otomatiği aç") : null),
+    h("div", {class: "kucuk-yazi", style: "margin-top:8px"},
+      siradaki && !o.durak ? h("span", {}, "Sıradaki: ", h("b", {}, siradaki.baslik), " · başlama " + kisaSaat(new Date(planZamani(o, siradaki)).toISOString()) + " (kalan ",
+        h("span", {class: "geri", "data-bitis": new Date(planZamani(o, siradaki)).toISOString()}), ")") : null,
+      final ? h("span", {class: "mute"}, "  ·  Final teslim " + kisaSaat(iso(final))) : null,
+      o.kayma_ms ? h("span", {class: "mute"}, "  ·  Toplam duraklama " + Math.round(o.kayma_ms / 60000) + " dk") : null),
+    h("div", {class: "mute kucuk-yazi", style: "margin-top:6px"}, "Otomatik akış bu yönetici sekmesi açıkken işler. Bilgisayarı fişe takın, uykuya geçmesini kapatın ve bu sekmeyi ön planda tutun."));
 }
 async function sureEkle(g, dk) {
   const b = g.bitis_zamani ? new Date(g.bitis_zamani).getTime() : simdi();
@@ -825,6 +950,8 @@ function akisCiz(kok) {
     return;
   }
   const sonrakiPlan = v.gorevler.find((g) => !g.yayin_zamani);
+  const oto = otoBilgi(v.ayar), otoAcik = oto && oto.durum === "calisiyor", durakli = !!(oto && oto.durak);
+  kok.append(otomatikPanel(v));
   kok.append(h("div", {class: "panel"},
     h("div", {class: "satir-ara", style: "margin-bottom:10px"}, h("b", {}, "Gece akışı"),
       h("span", {class: "mute kucuk-yazi"}, "Duyur: görevin adı takım ekranlarına \"birazdan başlıyor\" diye düşer, içerik gizli kalır. Başlat: içerik açılır ve süre başlar.")),
@@ -840,16 +967,16 @@ function akisCiz(kok) {
         else durum = h("span", {}, h("span", {class: "rozet ok"}, "Açık"), bitis ? h("span", {class: "geri", "data-bitis": g.bitis_zamani}) : h("span", {class: "mute kucuk-yazi"}, "final teslime kadar"));
         const pz = v.anahtar[g.kod] || {};
         return h("tr", {style: sonrakiPlan && sonrakiPlan.kod === g.kod ? "background:#13243f" : ""},
-          h("td", {class: "saat"}, g.plan_saat), h("td", {}, h("b", {}, g.baslik)),
+          h("td", {class: "saat"}, oto ? kisaSaat(new Date(planZamani(oto, g)).toISOString()) : g.plan_saat), h("td", {}, h("b", {}, g.baslik)),
           h("td", {}, {modul: "Modül", surpriz: "Sürpriz", kagit: "Kâğıt"}[g.tur]),
           h("td", {}, g.sure_dk ? g.sure_dk + " dk" : "—"), h("td", {}, durum),
           h("td", {}, g.tur === "kagit" ? "kâğıt" : `${teslimSay}/${v.takimlar.length}`),
           h("td", {class: "satir-ara"},
-            !g.yayin_zamani ? h("button", {class: "kucuk", onclick: () => islem(() => gorevDuyur(g), g.baslik + " duyuruldu")}, "Duyur") : null,
-            !g.basladi ? h("button", {class: "kucuk ana", onclick: () => confirm(`${g.baslik} şimdi başlatılsın mı?` + (g.sure_dk ? ` Süre ${g.sure_dk} dk başlayacak.` : "")) &&
-              islem(() => gorevBaslat(g), g.baslik + " başladı")}, "▶ Başlat") : null,
-            g.basladi ? h("button", {class: "kucuk", onclick: () => islem(() => sureEkle(g, 5), "+5 dk eklendi")}, "+5 dk") : null,
-            g.basladi && (!bitis || bitis > t) ? h("button", {class: "kucuk", onclick: () => confirm("Görev şimdi kapatılsın mı?") &&
+            !g.yayin_zamani && !otoAcik ? h("button", {class: "kucuk", onclick: () => islem(() => gorevDuyur(g), g.baslik + " duyuruldu")}, "Duyur") : null,
+            !g.basladi ? h("button", {class: "kucuk" + (otoAcik ? "" : " ana"), onclick: () => confirm(`${g.baslik} şimdi${otoAcik ? " (planlanan saatinden önce, elle)" : ""} başlatılsın mı?` + (g.sure_dk ? ` Süre ${g.sure_dk} dk başlayacak.` : "")) &&
+              islem(() => gorevBaslat(g), g.baslik + " başladı")}, otoAcik ? "Şimdi başlat" : "▶ Başlat") : null,
+            g.basladi && !durakli ? h("button", {class: "kucuk", onclick: () => islem(() => sureEkle(g, 5), "+5 dk eklendi")}, "+5 dk") : null,
+            g.basladi && !durakli && (!bitis || bitis > t) ? h("button", {class: "kucuk", onclick: () => confirm("Görev şimdi kapatılsın mı?") &&
               islem(() => updateDoc(doc(db, "yayinlanan", g.kod), {bitis: Timestamp.fromMillis(simdi())}), "Kapatıldı")}, "Kapat") : null,
             g.yayin_zamani ? h("button", {class: "kucuk tehlike", onclick: () => confirm("Yayın geri alınsın mı? Görev takım ekranlarından kalkar (teslimler silinmez).") &&
               islem(() => deleteDoc(doc(db, "yayinlanan", g.kod)), "Geri alındı")}, "Geri al") : null,
@@ -875,6 +1002,12 @@ async function kuraCek(g) {
   const v = yon.veri;
   const varMi = v.takimlar.some((t) => t.kura && t.kura[g.kod]);
   if (!confirm(varMi ? `${g.kod} için kura zaten çekilmiş. Yeniden çekilsin mi?` : `${g.kod} için her takımdan 2 üye kurayla seçilsin mi?`)) return;
+  const sonuc = await kuraUygula(g);
+  modal(g.kod + " kura sonucu", h("table", {class: "tablo"}, sonuc.map(([a, s]) => h("tr", {}, h("td", {}, h("b", {}, a)), h("td", {}, s)))),
+    h("p", {class: "mute"}, "Takımlar bu isimleri görev açıldığında ekranlarında görür. Yazdır'a basarsanız isimler kâğıtlara da basılır."));
+}
+async function kuraUygula(g) {
+  const v = yon.veri;
   const sonuc = [];
   for (const t of v.takimlar) {
     const uyeler = (t.uyeler || []).map((u) => u.ad);
@@ -884,8 +1017,7 @@ async function kuraCek(g) {
     catch (e) { toast(t.ad + ": " + hataMetni(e), true); continue; }
     sonuc.push([t.ad, secilen.join(", ") || "(üye yok)"]);
   }
-  modal(g.kod + " kura sonucu", h("table", {class: "tablo"}, sonuc.map(([a, s]) => h("tr", {}, h("td", {}, h("b", {}, a)), h("td", {}, s)))),
-    h("p", {class: "mute"}, "Takımlar bu isimleri görev açıldığında ekranlarında görür. Yazdır'a basarsanız isimler kâğıtlara da basılır."));
+  return sonuc;
 }
 
 function yazdir(g, pz) {
@@ -1183,7 +1315,7 @@ function kurulumCiz(kok) {
     const t = await getDoc(doc(db, "genel", "takimlar"));
     if (!t.exists()) await setDoc(doc(db, "genel", "takimlar"), {liste: []});
   }, "Görev içerikleri yüklendi");
-  const sifirla = () => confirm("Prova verisi sıfırlansın mı? Teslimler, puanlar, duyurular, yayınlar, kura ve üye listeleri silinir. Takımlar ve PIN'ler kalır.") &&
+  const sifirla = () => confirm("Prova verisi sıfırlansın mı? Teslimler, puanlar, duyurular, yayınlar, kura, üye listeleri ve otomatik akış silinir. Takımlar ve PIN'ler kalır.") &&
     islem(async () => {
       for (const c of ["teslimler", "teslim_izleri", "puanlar", "duyurular", "yayinlanan"]) {
         const s = await getDocs(collection(db, c));
@@ -1194,6 +1326,7 @@ function kurulumCiz(kok) {
       const b = writeBatch(db);
       v.takimlar.forEach((t) => b.update(doc(db, "takimlar", t.id), {uyeler: [], kura: {}}));
       b.set(doc(db, "genel", "skorlar"), {liste: []});
+      b.set(doc(db, "genel", "ayarlar"), {otomatik: null, final_teslim: null}, {merge: true});
       await b.commit();
     }, "Prova verisi sıfırlandı");
   kok.append(
@@ -1225,6 +1358,7 @@ function ekranBaslat() {
         h("div", {class: "aktif-sure geri", "data-bitis": iso(g.bitis)}),
         g.tur !== "kagit" ? h("div", {class: "mute", style: "font-size:22px"}, `${sayi(g.kod)} takım teslim etti`) : null))
         : h("div", {class: "aktif-gorev mute"}, "Şu an açık sürpriz görev yok. Ana projeye devam."),
+      otoBilgi(E.ayar) && otoBilgi(E.ayar).durak ? h("div", {class: "duyuru", style: "font-size:34px;margin-top:20px"}, "⏸ Akış duraklatıldı") : null,
       yay.filter((g) => g.basladi === false).map((g) => h("div", {class: "duyuru", style: "font-size:26px;margin-top:20px"}, "Birazdan başlıyor: ", h("b", {}, g.baslik))),
       h("div", {class: "mute", style: "font-size:20px;margin-top:26px"}, "Açık modüller: " + (moduller.map((m) => m.baslik.split(" — ")[0]).join(", ") || "—")),
       E.duyuru && t - E.duyuru.zaman.toMillis() < 45 * 60 * 1000 ? h("div", {class: "duyuru", style: "font-size:24px;margin-top:26px"}, E.duyuru.metin) : null,
@@ -1233,7 +1367,7 @@ function ekranBaslat() {
     sayaclariGuncelle();
   };
   const hata = (e) => console.warn(e);
-  dinle(collection(db, "yayinlanan"), (s) => { E.yay = {}; s.docs.forEach((d) => (E.yay[d.id] = d.data({serverTimestamps: "estimate"}))); ciz(); }, hata);
+  dinle(collection(db, "yayinlanan"), (s) => { E.yay = {}; s.docs.forEach((d) => (E.yay[d.id] = d.data({serverTimestamps: "estimate"}))); donukKur(Object.values(E.yay)); ciz(); }, hata);
   dinle(collection(db, "teslim_izleri"), (s) => { E.izler = {}; s.docs.forEach((d) => (E.izler[d.id] = d.data())); ciz(); }, hata);
   dinle(query(collection(db, "duyurular"), orderBy("zaman", "desc"), limit(1)), (s) => { E.duyuru = s.docs[0] ? s.docs[0].data({serverTimestamps: "estimate"}) : null; ciz(); }, hata);
   dinle(doc(db, "genel", "ayarlar"), (s) => { E.ayar = s.exists() ? s.data() : {}; ciz(); }, hata);
